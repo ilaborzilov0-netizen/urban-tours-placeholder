@@ -1,0 +1,7 @@
+# Keep crawling enabled so search engines can read noindex.
+https://marafon-metod.ru/*
+  X-Robots-Tag: noindex
+
+# The canonical homepage is the sole indexable URL.
+https://marafon-metod.ru/
+  ! X-Robots-Tag
