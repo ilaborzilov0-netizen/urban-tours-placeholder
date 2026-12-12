@@ -1,0 +1,68 @@
+name: Audio inventory all HTML and public routes
+on:
+  push:
+    branches: [audit/audio-inventory-20261212]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read every HTML and check relevant public URLs by GET
+        run: |
+          python3 - <<'PY'
+          import pathlib,re,html,urllib.request,urllib.parse,concurrent.futures,json
+          from html.parser import HTMLParser
+          class Page(HTMLParser):
+           def __init__(self):
+            super().__init__();self.hidden=0;self.title=[];self.h1=[];self.body=[];self.t=False;self.h=False;self.desc='';self.links=[]
+           def handle_starttag(self,t,a):
+            d=dict(a)
+            if t in ('script','style','template'):self.hidden+=1
+            if t=='title':self.t=True
+            if t=='h1':self.h=True
+            if t=='meta' and d.get('name','').lower()=='description':self.desc=d.get('content','')
+            if t=='a' and d.get('href'):self.links.append(d['href'])
+           def handle_endtag(self,t):
+            if t in ('script','style','template'):self.hidden=max(0,self.hidden-1)
+            if t=='title':self.t=False
+            if t=='h1':self.h=False
+           def handle_data(self,s):
+            if self.hidden:return
+            if self.t:self.title.append(s)
+            if self.h:self.h1.append(s)
+            self.body.append(s)
+          def compact(s):return re.sub(r'\s+',' ',s).strip()
+          rx=re.compile(r'аудио[\s-]*якор|без торга|audioyakor|аудионастрой|музыкальн\w* аудио',re.I)
+          named=re.compile(r'(^|/)(ai|audioyakorya\w*|predfinal|14(?:-classic-email-only|-original-20261014)?|yakorya-ai-archive-20261020)(/|$)',re.I)
+          def scan(root,domain):
+           root=pathlib.Path(root); rows=[];allfiles=list(root.rglob('*.html'))
+           for f in allfiles:
+            if '.git' in f.parts:continue
+            rel=f.relative_to(root).as_posix();p=Page()
+            try:p.feed(f.read_text(encoding='utf-8',errors='replace'))
+            except Exception:continue
+            title=compact(' '.join(p.title));h1=compact(' '.join(p.h1));body=compact(' '.join(p.body));head=' '.join([title,h1,p.desc])
+            n=len(rx.findall(body));links=[x for x in p.links if re.search(r'/(ai|audioyakorya|predfinal|14-original|yakorya-ai-archive)(/|$)',x,re.I)]
+            if not (named.search(rel) or rx.search(head) or n or links):continue
+            path='/'+(rel[:-10] if rel.endswith('index.html') else rel)
+            if path=='//':path='/'
+            url=domain+urllib.parse.quote(path,safe='/')
+            kind='direct' if named.search(rel) or rx.search(head) else 'mention'
+            rows.append(dict(path=path,url=url,title=title[:180],h1=h1[:160],kind=kind,n=n,links=list(dict.fromkeys(links))[:4]))
+           print('SCAN',domain,len(allfiles),len(rows),flush=True)
+           def check(row):
+            try:
+             req=urllib.request.Request(row['url'],headers={'User-Agent':'Mozilla/5.0','Cache-Control':'no-cache'})
+             with urllib.request.urlopen(req,timeout=12) as r:
+              raw=r.read(1500000).decode('utf-8',errors='replace');m=re.search(r'<title[^>]*>(.*?)</title>',raw,re.I|re.S);lt=compact(html.unescape(m.group(1))) if m else ''
+              row.update(http=r.status,live_title=lt[:180],same_title=lt==row['title'],final=r.geturl() if r.geturl()!=row['url'] else '')
+            except Exception as e:row.update(http=getattr(e,'code',None),error=str(e)[:100])
+            return row
+           with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            for row in pool.map(check,rows):print('ROW '+json.dumps(row,ensure_ascii=False),flush=True)
+          scan('.','https://marafon-metod.ru')
+          
+          PY
